@@ -47,6 +47,12 @@ export interface Bike {
   ignorePiece: Piece | null;
   ignoreS0: number;
   ignoreS1: number;
+  /** remaining delay before a hold carried over from the ground starts the spin */
+  spinDelay: number;
+  /** rotation the rider applied during this flight (rad) */
+  spinRot: number;
+  /** the rider really spun (not just a tap): full nose alignment is replaced by a landing assist */
+  spun: boolean;
 }
 
 export type GameEvent =
@@ -101,6 +107,18 @@ export function triangular(n: number): number {
   return (n * (n + 1)) / 2;
 }
 
+/**
+ * Passive nose alignment while not spinning. On a jump without input the nose follows the flight
+ * path; once the rider has spun it only helps near alignment (landing assist), so a released
+ * partial flip is never undone.
+ */
+export function airAlignStep(angle: number, omega: number, vx: number, vy: number, spun: boolean, dt: number): number {
+  const off = wrapAngle(Math.atan2(vy, vx) - angle);
+  let w = clamp(1 - Math.abs(omega) / 3.5, 0, 1) * (1 - Math.exp(-T.airAlign * dt));
+  if (spun) w *= 0.6 * clamp(1 - Math.abs(off) / T.assistRange, 0, 1);
+  return off * w;
+}
+
 export class World {
   track = new Track();
   ents: EntitySet = emptyEntities();
@@ -134,7 +152,7 @@ export class World {
       piece: first, s: 70, v: 0, seg: 0, holding: false, grounded: true,
       airTime: 0, airRot: 0, liveFlips: 0, takeoffAngle: 0, boost: 0, wheelSpin: 0,
       landBlend: 0, suspX: 0, suspV: 0, speed: 0,
-      ignorePiece: null, ignoreS0: 0, ignoreS1: 0,
+      ignorePiece: null, ignoreS0: 0, ignoreS1: 0, spinDelay: 0, spinRot: 0, spun: false,
     };
     this.placeOnPiece();
     this.startX = this.bike.x;
@@ -153,6 +171,8 @@ export class World {
   }
 
   setHolding(h: boolean): void {
+    // releasing cancels the take-off grace: a fresh press in the air spins immediately
+    if (!h) this.bike.spinDelay = 0;
     this.bike.holding = h;
   }
 
@@ -316,6 +336,9 @@ export class World {
     b.takeoffAngle = b.angle;
     b.piece = null;
     b.ignorePiece = null;
+    b.spinDelay = b.holding ? T.spinGrace : 0;
+    b.spinRot = 0;
+    b.spun = false;
     if (b.mode === 'air') this.emit({ type: 'takeoff', x: b.x, y: b.y, speed: b.v });
   }
 
@@ -340,20 +363,18 @@ export class World {
     b.x += b.vx * dt;
     b.y += b.vy * dt;
 
-    if (b.holding && b.mode === 'air') {
+    if (b.spinDelay > 0) b.spinDelay -= dt;
+    const spinning = b.holding && b.mode === 'air' && b.spinDelay <= 0;
+    if (spinning) {
       b.omega = Math.max(-T.spinMax, b.omega - T.spinAccel * dt);
+      b.spinRot += Math.abs(b.omega) * dt;
+      if (b.spinRot > 0.7) b.spun = true;
     } else {
       b.omega *= Math.exp(-T.spinDamp * dt);
     }
     if (b.mode === 'finished') b.omega = approach(b.omega, 0, 6, dt);
     let dAng = b.omega * dt;
-    if (!b.holding || b.mode === 'finished') {
-      // the nose follows the flight path when the rider is not spinning
-      const path = Math.atan2(b.vy, b.vx);
-      const off = wrapAngle(path - b.angle);
-      const w = clamp(1 - Math.abs(b.omega) / 3.5, 0, 1) * (1 - Math.exp(-T.airAlign * dt));
-      dAng += off * w;
-    }
+    if (!spinning || b.mode === 'finished') dAng += airAlignStep(b.angle, b.omega, b.vx, b.vy, b.spun, dt);
     b.angle += dAng;
     b.airRot += dAng;
     b.airTime += dt;

@@ -4,7 +4,7 @@
 import { TAU, wrapAngle } from './math';
 import { TUNING as T } from './tuning';
 import type { Hit, Piece } from './track';
-import type { World } from './world';
+import { airAlignStep, type World } from './world';
 
 export interface BotOptions {
   /** extra full flips the bot attempts when air time allows (0 = only align) */
@@ -61,7 +61,7 @@ export class Bot {
     const err = wrapAngle(settle - plan.a); // > 0: nose too low, holding (CCW) reduces it
     let need = err; // CCW distance to alignment in [0, TAU)
     if (need < 0) need += TAU;
-    const spinUp = Math.max(0, (T.spinMax + b.omega) / T.spinAccel) * 0.5; // time lost ramping up
+    const spinUp = Math.max(0, (T.spinMax + b.omega) / T.spinAccel) * 0.5 + Math.max(0, b.spinDelay); // time lost ramping up
     const rotTime = (ang: number) => ang / T.spinMax + spinUp + 0.06;
     const margin = 0.08;
     const holding = b.holding;
@@ -91,8 +91,7 @@ export class Bot {
       const ny = y + vy * dt;
       // angle if released now
       om *= Math.exp(-T.spinDamp * dt);
-      const off = wrapAngle(Math.atan2(vy, vx) - ang);
-      ang += om * dt + off * Math.max(0, Math.min(1, 1 - Math.abs(om) / 3.5)) * (1 - Math.exp(-T.airAlign * dt));
+      ang += om * dt + airAlignStep(ang, om, vx, vy, b.spun, dt);
       const h = w.track.sweep(x, y, nx, ny, b.ignorePiece, this.hit, b.ignoreS0, b.ignoreS1);
       if (h) {
         const p = h.piece;

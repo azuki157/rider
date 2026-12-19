@@ -30,11 +30,15 @@ export const TUNING = {
 
   // air control
   spinMax: 10.4, // rad/s (≈ 0.6 s per flip)
-  spinAccel: 52, // rad/s² while holding
+  spinAccel: 46, // rad/s² while holding
+  /** a hold carried over from the ground only starts spinning after this delay (s) */
+  spinGrace: 0.17,
   spinDamp: 14, // 1/s decay when released
   takeoffSpinCarry: 0.45, // fraction of the track's rotation rate carried into the air
   /** without input the nose gently follows the flight path (1/s) */
   airAlign: 2.6,
+  /** after a spin, landing assist only acts within this angle of the flight path (rad) */
+  assistRange: 0.75,
 
   /** landing angle tolerance (rad) – beyond this the rider crashes */
   landTolerance: 0.92,
