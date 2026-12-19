@@ -74,7 +74,10 @@ export type GameEvent =
   | { type: 'gate'; x: number; y: number }
   | { type: 'loop'; x: number; y: number; points: number }
   | { type: 'crash'; x: number; y: number; vx: number; vy: number; angle: number; omega: number; reason: CrashReason }
-  | { type: 'finish'; x: number; y: number };
+  | { type: 'finish'; x: number; y: number }
+  | { type: 'overdrive'; x: number; y: number }
+  | { type: 'overdriveEnd'; x: number; y: number }
+  | { type: 'closeCall'; x: number; y: number; points: number };
 
 export interface RunStats {
   score: number;
@@ -87,6 +90,8 @@ export interface RunStats {
   maxAirTime: number;
   distance: number;
   time: number;
+  overdrives: number;
+  closeCalls: number;
 }
 
 export interface TrackSource {
@@ -127,8 +132,12 @@ export class World {
   time = 0;
   stats: RunStats = {
     score: 0, gems: 0, flips: 0, bestJumpFlips: 0, perfects: 0, landings: 0, loops: 0,
-    maxAirTime: 0, distance: 0, time: 0,
+    maxAirTime: 0, distance: 0, time: 0, overdrives: 0, closeCalls: 0,
   };
+  /** OVERDRIVE charge 0..1; when full, scoring doubles for a few seconds */
+  charge = 0;
+  /** seconds of OVERDRIVE left */
+  overdrive = 0;
   events: GameEvent[] = [];
   /** set once the run is over (crash or finish) */
   over: 'crash' | 'finish' | null = null;
@@ -212,6 +221,14 @@ export class World {
       return;
     }
 
+    if (this.overdrive > 0) {
+      this.overdrive -= dt;
+      if (this.overdrive <= 0 || this.over) {
+        this.overdrive = 0;
+        this.emit({ type: 'overdriveEnd', x: b.x, y: b.y });
+      }
+    }
+
     const prevX = b.x;
     if (b.mode === 'ground' || (b.mode === 'finished' && b.grounded)) this.stepGround(dt);
     else this.stepAir(dt);
@@ -277,8 +294,9 @@ export class World {
         if (b.s - b.v * dt <= l.s1 && b.s - b.v * dt >= l.s0 - 5) {
           const pts = 2;
           this.stats.loops++;
-          if (!this.over) this.stats.score += pts;
-          this.emit({ type: 'loop', x: b.x, y: b.y, points: pts });
+          const got = this.addScore(pts);
+          this.emit({ type: 'loop', x: b.x, y: b.y, points: got || pts });
+          this.addCharge(T.chargeLoop);
         }
       }
     }
@@ -481,18 +499,68 @@ export class World {
     if (!realAir) return;
     let points = 0;
     if (!finished) {
-      if (flips > 0) points = triangular(flips) * (perfect ? 2 : 1);
+      if (flips > 0) points = this.addScore(triangular(flips) * (perfect ? 2 : 1));
       this.stats.landings++;
       this.stats.flips += flips;
       if (flips > this.stats.bestJumpFlips) this.stats.bestJumpFlips = flips;
       if (perfect) this.stats.perfects++;
       if (b.airTime > this.stats.maxAirTime) this.stats.maxAirTime = b.airTime;
-      this.stats.score += points;
+      if (flips > 0) this.addCharge(T.chargeFlip * flips + (perfect ? T.chargePerfect : 0));
     }
     this.emit({
       type: 'land', x: b.x, y: b.y, flips, perfect, points,
       hard: vn > 950, impact: vn, angle: sm.a,
     });
+  }
+
+  /**
+   * Where the current flight touches down if nothing changes (ballistic sweep of the wheel line).
+   * Used by the landing marker. Returns null when no ground is found within 3 s.
+   */
+  predictLanding(out: { x: number; y: number; a: number; t: number }): boolean {
+    const b = this.bike;
+    if (b.mode !== 'air') return false;
+    let x = b.x, y = b.y + T.comHeight, vx = b.vx, vy = b.vy;
+    const dt = 1 / 60;
+    for (let t = 0; t < 3; t += dt) {
+      vy += T.gravity * dt;
+      const nx = x + vx * dt, ny = y + vy * dt;
+      const h = this.track.sweep(x, y, nx, ny, b.ignorePiece, this.hit, b.ignoreS0, b.ignoreS1);
+      if (h) {
+        const p = h.piece, i = h.seg;
+        out.x = h.x;
+        out.y = h.y;
+        out.a = Math.atan2(p.ys[i + 1] - p.ys[i], p.xs[i + 1] - p.xs[i]);
+        out.t = t;
+        return true;
+      }
+      x = nx;
+      y = ny;
+    }
+    return false;
+  }
+
+  /** Current score multiplier. */
+  get scoreMul(): number {
+    return this.overdrive > 0 ? 2 : 1;
+  }
+
+  private addScore(points: number): number {
+    if (this.over || points <= 0) return 0;
+    const p = points * this.scoreMul;
+    this.stats.score += p;
+    return p;
+  }
+
+  private addCharge(amount: number) {
+    if (this.over || this.overdrive > 0) return;
+    this.charge = Math.min(1, this.charge + amount);
+    if (this.charge >= 1) {
+      this.charge = 0;
+      this.overdrive = T.overdriveTime;
+      this.stats.overdrives++;
+      this.emit({ type: 'overdrive', x: this.bike.x, y: this.bike.y });
+    }
   }
 
   private crash(reason: CrashReason) {
@@ -513,15 +581,29 @@ export class World {
     const ents = this.ents;
     // gems
     const gr2 = T.gemRadius * T.gemRadius;
+    const magnet = this.overdrive > 0 && !this.over;
+    const reach = magnet ? T.magnetRadius : 80;
     for (const g of ents.gems) {
       if (g.taken) continue;
-      const dx = g.x - b.x, dy = g.y - b.y;
-      if (dx > 80 || dx < -80) continue;
+      let dx = g.x - b.x, dy = g.y - b.y;
+      if (dx > reach || dx < -reach) continue;
+      if (magnet) {
+        const d = Math.hypot(dx, dy);
+        if (d < T.magnetRadius && d > 1) {
+          // pulled in, faster as it gets closer
+          const pull = Math.min(d, (900 + (T.magnetRadius - d) * 12) * T.dt);
+          g.x -= (dx / d) * pull;
+          g.y -= (dy / d) * pull;
+          dx = g.x - b.x;
+          dy = g.y - b.y;
+        }
+      }
       if (dx * dx + dy * dy < gr2) {
         g.taken = true;
         g.takenT = 0;
         if (!this.over) this.stats.gems++;
         this.emit({ type: 'gem', x: g.x, y: g.y });
+        this.addCharge(T.chargeGem);
       }
     }
     // gates
@@ -529,7 +611,7 @@ export class World {
       if (!gt.passed && b.x >= gt.x) {
         gt.passed = true;
         if (!this.over) {
-          this.stats.score += 1;
+          this.addScore(1);
           this.emit({ type: 'gate', x: b.x, y: b.y });
         }
       }
@@ -545,6 +627,18 @@ export class World {
     // mines
     for (const m of ents.mines) {
       const dx = m.x - b.x, dy = m.y - b.y;
+      // close call: came within reach of the mine and got past it untouched
+      if (!m.grazed) {
+        const nearR = m.r + T.closeCallPad;
+        if (!m.near && dx * dx + dy * dy < nearR * nearR) m.near = true;
+        else if (m.near && dx < -nearR) {
+          m.grazed = true;
+          this.stats.closeCalls++;
+          const pts = this.addScore(1);
+          this.emit({ type: 'closeCall', x: m.x, y: m.y, points: pts });
+          this.addCharge(T.chargeClose);
+        }
+      }
       const reach = m.r + 45;
       if (dx > reach || dx < -reach || dy > reach || dy < -reach) continue;
       const rr = (m.r + T.mineHitPad) * (m.r + T.mineHitPad);

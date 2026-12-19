@@ -46,12 +46,19 @@ export function GameCanvas({ session, renderer, interactive, showHud, frozen, on
     let raf = 0;
     let last = 0;
     let alive = true;
+    let frozenDrawn: GameSession | null = null;
     const old: SkPicture[] = [];
     const frame = (now: number) => {
       if (!alive) return;
       const L = live.current;
       const dt = last ? Math.min(0.1, (now - last) / 1000) : 1 / 60;
       last = now;
+      // paused: the last frame stays on screen, no need to redraw it (saves battery)
+      if (L.frozen && frozenDrawn === L.session) {
+        raf = requestAnimationFrame(frame);
+        return;
+      }
+      frozenDrawn = L.frozen ? L.session : null;
       if (!L.frozen) L.session.update(dt);
       const pic = renderer.render(L.session, L.frozen ? 0 : dt, L.showHud);
       picture.value = pic;

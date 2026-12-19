@@ -3,7 +3,7 @@
 
 import {
   BlurStyle, PaintStyle, PointMode, Skia, TileMode, StrokeCap,
-  type SkCanvas, type SkPaint, type SkPath, type SkPathBuilder, type SkPoint, type SkShader,
+  type SkCanvas, type SkMaskFilter, type SkPaint, type SkPath, type SkPathBuilder, type SkPoint, type SkShader,
 } from '@shopify/react-native-skia';
 import { Rng, approach, clamp } from '../engine/math';
 import type { Camera } from '../game/camera';
@@ -43,6 +43,7 @@ export class Background {
   private stroke: SkPaint;
   private soft: SkPaint;
   private glow: SkPaint;
+  private auroraBlur: SkMaskFilter;
   private points: SkPaint;
   private refY = 0;
   private refInit = false;
@@ -62,6 +63,7 @@ export class Background {
     this.glow.setAntiAlias(true);
     this.glow.setStyle(PaintStyle.Stroke);
     this.glow.setMaskFilter(Skia.MaskFilter.MakeBlur(BlurStyle.Normal, 6, true));
+    this.auroraBlur = Skia.MaskFilter.MakeBlur(BlurStyle.Normal, 10, true);
     this.points = Skia.Paint();
     this.points.setAntiAlias(true);
     this.points.setStyle(PaintStyle.Stroke);
@@ -323,7 +325,7 @@ export class Background {
       c.translate(sway - w * 0.3, 0);
       fill.setShader(L.shaderA);
       fill.setAlphaf(0.75 + 0.25 * Math.sin(time * 0.6));
-      if (this.quality === 'high') fill.setMaskFilter(Skia.MaskFilter.MakeBlur(BlurStyle.Normal, 10, true));
+      if (this.quality === 'high') fill.setMaskFilter(this.auroraBlur);
       c.drawPath(L.a, fill);
       fill.setShader(L.shaderB);
       fill.setAlphaf(0.6 + 0.3 * Math.sin(time * 0.43 + 1));

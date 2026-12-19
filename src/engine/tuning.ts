@@ -51,10 +51,21 @@ export const TUNING = {
   /** grace to count a flip a little before 360° for live feedback (rad) */
   flipGrace: 0.45,
 
-  gemRadius: 40,
+  gemRadius: 46,
   mineHitPad: 9,
 
   /** seconds of crash cinematic before the game-over screen */
+  /** OVERDRIVE: charge gained per landed flip, per perfect, per loop, per gem, per close call */
+  chargeFlip: 0.12,
+  chargePerfect: 0.1,
+  chargeLoop: 0.2,
+  chargeGem: 0.012,
+  chargeClose: 0.15,
+  overdriveTime: 6,
+  /** gems are pulled toward the bike within this radius during overdrive */
+  magnetRadius: 190,
+  /** distance (beyond the mine radius) that counts as a close call */
+  closeCallPad: 95,
   crashDelay: 1.35,
   finishDelay: 1.6,
 } as const;

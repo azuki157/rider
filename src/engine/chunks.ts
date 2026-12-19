@@ -70,7 +70,7 @@ export const rollers: SectionFn = (b, r, d) => {
     // keep the S-curve slopes under ~42° (taller bumps become walls)
     const h = Math.min(r.range(40, 55 + 15 * d), L * 0.19);
     b.curve(L / 2, -h, 0);
-    if (r.chance(0.6)) b.gemRow(2, 56, 70, 0);
+    if (r.chance(0.6)) b.gemRow(2, 56, 52, 0);
     b.curve(L / 2, h, 0);
   }
   b.line(120);
@@ -231,8 +231,9 @@ export const airLoop: SectionFn = (b, r, d) => {
   b.boost(140);
   b.line(30);
   b.curve(230, -rise, -ang);
-  b.line(20);
-  const vL = afterClimb(T.boostSpeed, rise) * 0.97;
+  // booster lip: everyone launches at boost speed, so the rail is reachable without throttle
+  b.boost(30);
+  const vL = T.boostSpeed;
   // design trajectory of the centre of mass
   const a = -ang * DEG;
   const vx = Math.cos(a) * vL, vy = Math.sin(a) * vL;
@@ -256,7 +257,7 @@ export const airLoop: SectionFn = (b, r, d) => {
   const lx = b.x, ly = b.y;
   b.moveTo(sx, sy, h0 / DEG);
   b.begin({ kind: 'arc', solid: false, grip: 1700, minSpeed: 720, accent: 1 });
-  const sweep = -(300 - 20 * d);
+  const sweep = -(270 - 10 * d);
   b.arc(R, sweep);
   b.end();
   b.gemCircle(cx, cy, R - 34, (startAng / DEG) - 40, (startAng / DEG) - 220, 6);
@@ -278,7 +279,7 @@ export const bowl: SectionFn = (b, r, d) => {
   b.arc(200, -80);
   b.curve(240, -depth + 20, -6);
   b.line(40);
-  b.gemRow(3, 56, 60, -300);
+  b.gemRow(3, 56, 48, -300);
   b.curve(140, 30, 18);
   b.line(120);
   b.curve(160, 20, 0);

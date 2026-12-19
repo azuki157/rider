@@ -5,13 +5,14 @@ import {
   BlurStyle, PaintStyle, Skia, StrokeCap, StrokeJoin, TileMode,
   type SkCanvas, type SkFont, type SkPaint, type SkPath, type SkPicture, type SkShader, type SkTypeface,
 } from '@shopify/react-native-skia';
-import { TAU, clamp, easeOutBack, smoothstep } from '../engine/math';
+import { TAU, clamp, easeOutBack, hash2, smoothstep } from '../engine/math';
 import { samplePiece, newSample, type Piece } from '../engine/track';
 import { TUNING as T } from '../engine/tuning';
 import type { GameSession } from '../game/session';
 import { PK } from '../game/fx';
 import { Background } from './background';
 import { col, drawBike } from './bikeArt';
+import { placeProps, propSet, type PlacedProp } from './decor';
 import { THEMES, type Theme } from './themes';
 import { bikeById, type TrailId } from '../data/bikes';
 
@@ -19,6 +20,7 @@ interface PieceCache {
   line: SkPath;
   fill: SkPath | null;
   shader: SkShader | null;
+  props: PlacedProp[] | null;
 }
 
 export interface Insets {
@@ -56,6 +58,7 @@ export class Renderer {
   private spikes: SkPath;
   private shard: SkPath = Skia.Path.MakeFromSVGString('M -1 -0.4 L 1 0 L -0.4 0.6 Z')!;
   private lastCamX = 0;
+  private frameShaders: SkShader[] = [];
 
   constructor() {
     const mk = () => {
@@ -164,7 +167,11 @@ export class Renderer {
     this.bg.drawFront(c, cam, time, dt, camDX);
     this.drawScreenFx(c, s);
     if (showHud) this.drawHud(c, s);
-    return this.recorder.finishRecordingAsPicture();
+    const pic = this.recorder.finishRecordingAsPicture();
+    // the picture keeps its own references: per-frame shaders can be released now
+    for (const sh of this.frameShaders) sh.dispose();
+    this.frameShaders.length = 0;
+    return pic;
   }
 
   // ---------------------------------------------------------------- world
@@ -187,7 +194,7 @@ export class Renderer {
       fb.close();
       fill = fb.build();
     }
-    cache = { line, fill, shader };
+    cache = { line, fill, shader, props: null };
     p.cache = cache;
     return cache;
   }
@@ -204,14 +211,42 @@ export class Renderer {
     const { fill, stroke, glowStroke, soft } = this;
     const hi = this.quality === 'high';
 
-    // ground mass (each piece caches its own world-space gradient)
+    // scenery props stand behind the ground surface
+    this.drawProps(c, s, visible);
+
+    // ground mass: one world-space depth gradient shared by every piece (no seams)
+    const refY = s.camera.y;
+    const depth = Skia.Shader.MakeLinearGradient(
+      Skia.Point(0, refY - 80), Skia.Point(0, refY + 760),
+      [col(th.groundTop), col(th.groundBottom)], null, TileMode.Clamp,
+    );
+    this.frameShaders.push(depth);
+    fill.setShader(depth);
+    fill.setAlphaf(1);
     for (const p of visible) {
       const cache = this.cacheFor(p);
-      if (!cache.fill) continue;
-      fill.setColor(col(th.groundTop) as never);
-      fill.setAlphaf(1);
-      c.drawPath(cache.fill, fill);
+      if (cache.fill) c.drawPath(cache.fill, fill);
     }
+    fill.setShader(null);
+
+    // neon contour strata inside the ground
+    stroke.setColor(col(th.track) as never);
+    for (const p of visible) {
+      if (!p.solid) continue;
+      const cache = this.cacheFor(p);
+      for (let i = 0; i < STRATA.length; i++) {
+        const [off, a] = STRATA[i];
+        stroke.setAlphaf(a);
+        stroke.setStrokeWidth(1.6);
+        c.save();
+        c.translate(0, off);
+        c.drawPath(cache.line, stroke);
+        c.restore();
+      }
+    }
+
+    // lit cliff edges where the ground ends at a gap
+    this.drawCliffs(c, visible);
 
     // inner rim light under the surface
     for (const p of visible) {
@@ -269,6 +304,7 @@ export class Renderer {
     }
 
     this.drawBoosts(c, s, bnd);
+    this.drawLandingMarker(c, s);
     this.drawFinish(c, s);
     this.drawGems(c, s, bnd);
     this.drawMines(c, s, bnd);
@@ -283,10 +319,13 @@ export class Renderer {
       drawBike(c, s.cfg.bike, {
         spin: b.wheelSpin,
         susp: clamp(b.suspX * 0.012, -2, 5),
-        glow: Math.max(s.bikeGlow, s.boostFx * 0.6),
+        glow: Math.max(s.bikeGlow, s.boostFx * 0.6, w.overdrive > 0 ? 0.8 : 0),
         quality: this.quality,
+        lean: s.lean,
+        crouch: s.crouch + clamp(b.suspX * 0.01, 0, 3),
       });
       c.restore();
+      if (w.overdrive > 0) this.drawOverdriveAura(c, s);
       // live flip counter
       if (s.airFlips > 0 && b.mode === 'air') {
         const f = this.font(26);
@@ -302,6 +341,160 @@ export class Renderer {
     this.drawParticles(c, s, soft);
     this.drawDebris(c, s);
     this.drawPopups(c, s);
+  }
+
+  private drawProps(c: SkCanvas, s: GameSession, visible: Piece[]) {
+    const th = this.theme;
+    const set = propSet(th.id);
+    const { fill, stroke, soft } = this;
+    const hi = this.quality === 'high';
+    const bnd = s.camera.bounds(100);
+    const t = s.time;
+    for (const p of visible) {
+      if (!p.solid || p.kind !== 'ground') continue;
+      const cache = this.cacheFor(p);
+      if (!cache.props) cache.props = placeProps(p, set.length);
+      for (const pr of cache.props) {
+        if (pr.x < bnd.x0 || pr.x > bnd.x1) continue;
+        const def = set[pr.kind];
+        c.save();
+        c.translate(pr.x, pr.y + 3);
+        c.rotate(pr.a * 18, 0, 0); // mostly upright, follows the slope a little
+        c.scale(pr.flip ? -pr.scale : pr.scale, pr.scale);
+        fill.setColor(col(th.groundTop) as never);
+        fill.setAlphaf(1);
+        c.drawPath(def.path, fill);
+        stroke.setColor(col(th.track) as never);
+        stroke.setAlphaf(0.32);
+        stroke.setStrokeWidth(1.4 / pr.scale);
+        c.drawPath(def.path, stroke);
+        for (const [lx, ly] of def.lights) {
+          const on = def.blink ? (Math.sin(t * 3 + pr.seed) > -0.2 ? 1 : 0.15) : 0.75 + 0.25 * Math.sin(t * 2 + pr.seed);
+          const lc = def.accentLight ? th.accent : th.trackCore;
+          if (hi) {
+            soft.setColor(col(lc) as never);
+            soft.setAlphaf(0.55 * on);
+            c.drawCircle(lx, ly, 7, soft);
+          }
+          fill.setColor(col(lc) as never);
+          fill.setAlphaf(on);
+          c.drawCircle(lx, ly, 2.2, fill);
+        }
+        c.restore();
+      }
+    }
+  }
+
+  /** Touchdown bracket on the track: gold = perfect, track colour = safe, red = crash. */
+  private drawLandingMarker(c: SkCanvas, s: GameSession) {
+    if (s.landShow < 0.02) return;
+    const b = s.world.bike;
+    const L = s.land;
+    // where the nose will settle if released now (spin decays exponentially)
+    const settle = b.angle + (b.holding && b.spinDelay <= 0 ? 0 : b.omega / T.spinDamp);
+    let err = (settle - L.a) % TAU;
+    if (err > Math.PI) err -= TAU;
+    if (err < -Math.PI) err += TAU;
+    const e = Math.abs(err);
+    const color = e <= T.perfectWindow ? '#ffd94d' : e <= T.landTolerance * 0.92 ? this.theme.trackCore : '#ff3b5c';
+    const { stroke, glowStroke } = this;
+    const a = s.landShow * (0.75 + 0.25 * Math.sin(s.time * 14));
+    c.save();
+    c.translate(L.x, L.y);
+    c.rotate((L.a * 180) / Math.PI, 0, 0);
+    // keep a constant on-screen size while the camera pulls back on big jumps
+    const k = Math.max(1, s.camera.baseZoom / s.camera.zoom);
+    c.scale(k, k);
+    if (this.quality === 'high') {
+      glowStroke.setColor(col(color) as never);
+      glowStroke.setAlphaf(0.7 * a);
+      glowStroke.setStrokeWidth(8);
+      c.drawLine(-26, -8, 26, -8, glowStroke);
+    }
+    stroke.setColor(col(color) as never);
+    stroke.setAlphaf(a);
+    stroke.setStrokeWidth(3);
+    // [ ___ ] bracket hovering just above the surface
+    c.drawLine(-28, -18, -28, -8, stroke);
+    c.drawLine(-28, -8, -14, -8, stroke);
+    c.drawLine(28, -18, 28, -8, stroke);
+    c.drawLine(28, -8, 14, -8, stroke);
+    // tilt tick: shows the bike's settle angle relative to the slope
+    c.save();
+    c.translate(0, -8);
+    c.rotate((err * 180) / Math.PI, 0, 0);
+    c.drawLine(-9, 0, 9, 0, stroke);
+    c.restore();
+    c.restore();
+  }
+
+  private drawCliffs(c: SkCanvas, visible: Piece[]) {
+    const th = this.theme;
+    const { stroke, glowStroke } = this;
+    const hi = this.quality === 'high';
+    stroke.setColor(col(th.track) as never);
+    for (const p of visible) {
+      if (!p.solid) continue;
+      for (const end of [0, 1]) {
+        if (end === 0 ? p.prev : p.next) continue;
+        const i = end === 0 ? 0 : p.n - 1;
+        const x = p.xs[i], y = p.ys[i];
+        if (hi) {
+          glowStroke.setColor(col(th.track) as never);
+          glowStroke.setAlphaf(0.3);
+          glowStroke.setStrokeWidth(10);
+          c.drawLine(x, y + 4, x, y + 160, glowStroke);
+        }
+        for (let k = 0; k < 7; k++) {
+          stroke.setAlphaf(0.75 * (1 - k / 7) * (1 - k / 7));
+          stroke.setStrokeWidth(3);
+          c.drawLine(x, y + 4 + k * 60, x, y + 4 + (k + 1) * 60, stroke);
+        }
+      }
+    }
+  }
+
+  private drawOverdriveAura(c: SkCanvas, s: GameSession) {
+    const w = s.world;
+    const b = w.bike;
+    const th = this.theme;
+    const { stroke, soft, glowStroke } = this;
+    const hi = this.quality === 'high';
+    // fade in, blink in the last 1.5 s
+    const left = w.overdrive;
+    let k = clamp((T.overdriveTime - left) / 0.25, 0, 1);
+    if (left < 1.5) k *= 0.55 + 0.45 * Math.sign(Math.sin(left * 18));
+    if (hi) {
+      soft.setColor(col(th.accent) as never);
+      soft.setAlphaf(0.3 * k);
+      c.drawCircle(b.x, b.y - 4, 44, soft);
+    }
+    // electric arcs crawling around the bike
+    const frame = Math.floor(s.time * 30);
+    for (let a = 0; a < 3; a++) {
+      const base = s.time * (2.2 + a * 0.7) + a * 2.1;
+      let px = 0, py = 0;
+      for (let j = 0; j <= 6; j++) {
+        const ang = base + j * 0.22;
+        const r = 30 + 14 * hash2(frame + j * 13, a * 7 + 1);
+        const x = b.x + Math.cos(ang) * r * 1.25;
+        const y = b.y - 6 + Math.sin(ang) * r;
+        if (j > 0) {
+          if (hi) {
+            glowStroke.setColor(col(th.accent) as never);
+            glowStroke.setAlphaf(0.6 * k);
+            glowStroke.setStrokeWidth(5);
+            c.drawLine(px, py, x, y, glowStroke);
+          }
+          stroke.setColor(col('#ffffff') as never);
+          stroke.setAlphaf(0.9 * k);
+          stroke.setStrokeWidth(1.6);
+          c.drawLine(px, py, x, y, stroke);
+        }
+        px = x;
+        py = y;
+      }
+    }
   }
 
   private drawBoosts(c: SkCanvas, s: GameSession, bnd: { x0: number; x1: number }) {
@@ -448,7 +641,8 @@ export class Renderer {
     const { stroke } = this;
     const len = s.trailX.length;
     const speed = s.world.bike.speed;
-    const vis = clamp((speed - 250) / 500, 0, 1);
+    const od = s.world.overdrive > 0;
+    const vis = od ? 1 : clamp((speed - 250) / 500, 0, 1);
     if (vis <= 0.01) return;
     stroke.setStrokeCap(StrokeCap.Round);
     let px = s.trailX[s.trailHead];
@@ -464,11 +658,12 @@ export class Renderer {
         continue;
       }
       let color = bike.glow;
-      if (style === 'prism') color = PRISM[(i + Math.floor(s.time * 20)) % PRISM.length];
+      if (od) color = (i + Math.floor(s.time * 24)) % 4 === 0 ? '#ffffff' : this.theme.accent;
+      else if (style === 'prism') color = PRISM[(i + Math.floor(s.time * 20)) % PRISM.length];
       else if (style === 'flame') color = i < n * 0.3 ? '#fff3c4' : i < n * 0.6 ? '#ff9a3c' : '#ff3d6e';
       stroke.setColor(col(color) as never);
       stroke.setAlphaf(k * 0.85 * vis);
-      stroke.setStrokeWidth((style === 'spark' ? 3 : 9) * k + 1);
+      stroke.setStrokeWidth(((style === 'spark' ? 3 : 9) * k + 1) * (od ? 1.35 : 1));
       c.drawLine(px, py, x, y, stroke);
       if (style === 'spark' && i % 4 === 0) {
         this.fill.setColor(col('#ffffff') as never);
@@ -603,8 +798,19 @@ export class Renderer {
 
   private drawScreenFx(c: SkCanvas, s: GameSession) {
     const { fill, stroke } = this;
-    // speed streaks while boosting: short, faded, kept away from the centre of the screen
-    if (s.boostFx > 0.05) {
+    const b0 = s.world.bike;
+    const speedFx = Math.max(s.boostFx, clamp((b0.speed - 800) / 260, 0, 1) * 0.6, s.world.overdrive > 0 ? 0.55 : 0);
+    // OVERDRIVE: pulsing neon frame around the screen
+    if (s.world.overdrive > 0) {
+      const pulse = 0.6 + 0.4 * Math.sin(s.time * 9);
+      const gs = this.quality === 'high' ? this.glowStroke : stroke;
+      gs.setColor(col(this.theme.accent) as never);
+      gs.setAlphaf(0.45 * pulse);
+      gs.setStrokeWidth(14);
+      c.drawRect(Skia.XYWHRect(0, 0, this.w, this.h), gs);
+    }
+    // speed streaks while fast: short, faded, kept away from the centre of the screen
+    if (speedFx > 0.05) {
       stroke.setColor(col(this.theme.trackCore) as never);
       stroke.setStrokeCap(StrokeCap.Round);
       const b = s.world.bike;
@@ -617,7 +823,7 @@ export class Renderer {
         const span = this.w + 240;
         const x = this.w + 120 - ((s.time * (1500 + i * 110) + seed * 50) % span);
         const len = 50 + (i % 3) * 30;
-        stroke.setAlphaf(0.14 * s.boostFx);
+        stroke.setAlphaf(0.14 * speedFx);
         stroke.setStrokeWidth(1.2);
         c.drawLine(x, y, x + dx * len, y + dy * len, stroke);
       }
@@ -626,6 +832,54 @@ export class Renderer {
       fill.setColor(col('#ffffff') as never);
       fill.setAlphaf(s.fx.flash * 0.55);
       c.drawRect(Skia.XYWHRect(0, 0, this.w, this.h), fill);
+    }
+  }
+
+  /** OVERDRIVE charge meter: slanted segments under the score; drains while OVERDRIVE runs. */
+  private drawCharge(c: SkCanvas, s: GameSession, y: number) {
+    const w = s.world;
+    const th = this.theme;
+    const { fill } = this;
+    const segs = 10;
+    const segW = Math.min(16, this.w * 0.036);
+    const gap = 4;
+    const total = segs * segW + (segs - 1) * gap;
+    const x0 = (this.w - total) / 2;
+    const od = w.overdrive > 0;
+    const value = od ? w.overdrive / T.overdriveTime : w.charge;
+    const ready = !od && w.charge > 0.8;
+    const pulse = 0.5 + 0.5 * Math.sin(s.time * (od ? 10 : 7));
+    const on = od ? th.accent : th.track;
+    for (let i = 0; i < segs; i++) {
+      const f = clamp(value * segs - i, 0, 1);
+      const x = x0 + i * (segW + gap);
+      c.save();
+      c.translate(x, y);
+      c.skew(-0.35, 0);
+      fill.setColor(col('#ffffff') as never);
+      fill.setAlphaf(0.13);
+      c.drawRect(Skia.XYWHRect(0, 0, segW, 7), fill);
+      if (f > 0) {
+        if (this.quality === 'high' && (od || ready)) {
+          this.soft.setColor(col(on) as never);
+          this.soft.setAlphaf(0.5 * pulse);
+          c.drawRect(Skia.XYWHRect(0, 0, segW * f, 7), this.soft);
+        }
+        fill.setColor(col(on) as never);
+        fill.setAlphaf(od ? 0.95 : 0.6 + 0.4 * f * (ready ? pulse : 1));
+        c.drawRect(Skia.XYWHRect(0, 0, segW * f, 7), fill);
+      }
+      c.restore();
+    }
+    if (od) {
+      const f = this.font(15);
+      if (f) {
+        const label = 'OVERDRIVE ×2';
+        const tw = f.measureText(label).width;
+        this.text.setColor(col(th.accent) as never);
+        this.text.setAlphaf(0.75 + 0.25 * pulse);
+        c.drawText(label, (this.w - tw) / 2, y + 26, this.text, f);
+      }
     }
   }
 
@@ -681,6 +935,8 @@ export class Renderer {
       this.fill.setAlphaf(0.95);
       c.drawRRect(Skia.RRectXY(Skia.XYWHRect(x, y, Math.max(5, bw * p), 5), 3, 3), this.fill);
     }
+    this.drawCharge(c, s, top + Math.min(64, w * 0.15) + (fin && s.cfg.mode === 'level' ? 34 : 18));
+
     // hint
     if (s.hint && s.hintT > 0) {
       const f = this.font(Math.min(20, w * 0.05));
@@ -698,6 +954,14 @@ export class Renderer {
     }
   }
 }
+
+/** [y offset, alpha] of thin contour lines inside the ground */
+const STRATA: [number, number][] = [
+  [80, 0.16],
+  [150, 0.1],
+  [245, 0.065],
+  [370, 0.04],
+];
 
 /** [y offset, width, alpha] of translucent bands under the surface (fake inner glow) */
 const RIM_BANDS: [number, number, number][] = [

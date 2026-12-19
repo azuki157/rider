@@ -152,8 +152,10 @@ interface BuiltBike {
   rider: SkPath;
   visor: SkPath;
   helmet: SkPath;
-  /** union outline used for the glow */
+  /** body outline used for the glow */
   silhouette: SkPath;
+  /** rider + helmet outline (glow follows the rider's lean) */
+  riderSil: SkPath;
 }
 
 const cache = new Map<BikeId, BuiltBike>();
@@ -170,8 +172,8 @@ function build(id: BikeId): BuiltBike {
   const def = BIKES.find((x) => x.id === id) ?? BIKES[0];
   const shape = SHAPES[def.id];
   const helmet = Skia.PathBuilder.Make().addCircle(shape.helmet[0], shape.helmet[1], shape.helmet[2]).build();
-  const silhouette = Skia.PathBuilder.MakeFromPath(svg(shape.body))
-    .addPath(svg(shape.rider))
+  const silhouette = svg(shape.body);
+  const riderSil = Skia.PathBuilder.MakeFromPath(svg(shape.rider))
     .addCircle(shape.helmet[0], shape.helmet[1], shape.helmet[2])
     .build();
   b = {
@@ -185,6 +187,7 @@ function build(id: BikeId): BuiltBike {
     visor: svg(shape.visor),
     helmet,
     silhouette,
+    riderSil,
   };
   cache.set(id, b);
   return b;
@@ -239,7 +242,15 @@ export interface BikePose {
   susp: number; // suspension compression (visual units)
   glow: number; // 0..1 extra glow (boost / perfect)
   quality: 'high' | 'low';
+  /** rider lean in degrees (+ = forward over the bars) */
+  lean?: number;
+  /** rider crouch (visual units, + = lower) */
+  crouch?: number;
 }
+
+/** hip pivot of the rider in bike space */
+const HIP_X = -3;
+const HIP_Y = -5;
 
 function drawWheel(c: SkCanvas, w: Wheel, cy: number, def: BikeDef, spin: number, quality: string) {
   const p = paints();
@@ -333,7 +344,17 @@ export function drawBike(c: SkCanvas, id: BikeId, pose: BikePose): void {
     c.drawPath(b.silhouette, glow);
   }
 
-  // rider
+  // rider (leans and crouches around the hip)
+  c.save();
+  const lean = pose.lean ?? 0;
+  const crouch = pose.crouch ?? 0;
+  if (crouch) c.translate(0, crouch);
+  if (lean) c.rotate(lean, HIP_X, HIP_Y);
+  if (hi) {
+    setCol(glow, def.glow, 0.45 + pose.glow * 0.45);
+    glow.setStrokeWidth(2.6);
+    c.drawPath(b.riderSil, glow);
+  }
   setCol(fill, '#0b0f1c');
   c.drawPath(b.rider, fill);
   c.drawPath(b.helmet, fill);
@@ -343,6 +364,7 @@ export function drawBike(c: SkCanvas, id: BikeId, pose: BikePose): void {
   c.drawPath(b.helmet, stroke);
   setCol(fill, def.accent);
   c.drawPath(b.visor, fill);
+  c.restore();
 
   // body
   setCol(fill, def.body);

@@ -31,6 +31,10 @@ export interface Mine {
   /** current position (updated each step) */
   x: number;
   y: number;
+  /** the bike came close this pass (close-call bonus once it is cleared) */
+  near?: boolean;
+  /** close-call bonus already awarded */
+  grazed?: boolean;
 }
 
 export interface Gate {
