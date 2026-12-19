@@ -316,6 +316,10 @@ export class Renderer {
       c.save();
       c.translate(b.x, b.y);
       c.rotate(((b.angle + b.landBlend) * 180) / Math.PI, 0, 0);
+      // vehicles are drawn 10 % larger around the tyre contact line so their detail reads on phones
+      c.translate(0, 19);
+      c.scale(1.1, 1.1);
+      c.translate(0, -19);
       drawBike(c, s.cfg.bike, {
         spin: b.wheelSpin,
         susp: clamp(b.suspX * 0.012, -2, 5),
@@ -323,6 +327,9 @@ export class Renderer {
         quality: this.quality,
         lean: s.lean,
         crouch: s.crouch + clamp(b.suspX * 0.01, 0, 3),
+        throttle: s.throttleFx,
+        speed: b.mode === 'ground' ? b.speed : 0,
+        time: s.time,
       });
       c.restore();
       if (w.overdrive > 0) this.drawOverdriveAura(c, s);

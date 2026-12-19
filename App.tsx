@@ -24,7 +24,7 @@ import { store } from './src/data/store';
 import { applyRun, ensureMissions, worldUnlocked, type RunReward } from './src/data/progression';
 import { levelById, nextLevel } from './src/data/levelCatalog';
 import type { LevelDef } from './src/data/levels';
-import type { BikeId, TrailId } from './src/data/bikes';
+import { bikeById, type BikeId, type TrailId } from './src/data/bikes';
 import { C, F } from './src/ui/theme';
 import { GemIcon } from './src/ui/kit';
 import { TitleScreen } from './src/ui/screens/Title';
@@ -35,6 +35,7 @@ import { MissionsScreen } from './src/ui/screens/Missions';
 import { SettingsScreen } from './src/ui/screens/Settings';
 import { PauseButton, PauseMenu } from './src/ui/screens/InGame';
 import { ResultsScreen } from './src/ui/screens/Results';
+import { BikeSheet } from './src/ui/BikeSheet';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
@@ -135,7 +136,8 @@ function Root() {
       const run = new GameSession({
         mode: level ? 'level' : 'endless',
         world,
-        bike: s.bike,
+        // web QA can force a vehicle with &bike=<id>
+        bike: (params?.get('bike') as BikeId | null) ?? s.bike,
         trail: s.trail,
         seed: 1 + Math.floor(Math.random() * 1e6),
         level,
@@ -155,6 +157,7 @@ function Root() {
       setScreen('game');
       audio.setMusicDucked(false);
       audio.playMusic(THEMES[world].music);
+      audio.setEnginePitch(bikeById(run.cfg.bike).pitch ?? 1);
       audio.engineStart();
     },
     [feedback],
@@ -238,6 +241,7 @@ function Root() {
   }, [ready]);
 
   if (!ready) return <View style={styles.root} />;
+  if (params?.get('sheet') === 'bikes') return <BikeSheet />;
 
   const inGame = screen === 'game';
   const level = levelRef.current;

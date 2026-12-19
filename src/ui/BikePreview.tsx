@@ -70,7 +70,12 @@ export function BikePreview({ bike, locked, quality = 'high' }: { bike: BikeId; 
       c.translate(cx, ground - scale * 12.5 - drop);
       c.scale(scale, scale);
       const bob = Math.sin(t * 3.1) * 0.9;
-      drawBike(c, L.bike, { spin: t * 7, susp: 1.5 + bob, glow: 0.4 + 0.3 * Math.sin(t * 2.2), quality: L.quality });
+      // idle with a throttle blip every few seconds
+      const rev = Math.pow(Math.max(0, Math.sin(t * 1.25)), 6);
+      drawBike(c, L.bike, {
+        spin: t * (5 + rev * 9), susp: 1.5 + bob - rev * 1.2, glow: 0.4 + 0.3 * Math.sin(t * 2.2), quality: L.quality,
+        throttle: 0.25 + rev * 0.75, time: t, lean: rev * 6, beam: true,
+      });
       c.restore();
       if (L.locked) {
         paint.setColor(col('#05060f') as never);

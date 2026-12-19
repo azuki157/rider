@@ -65,6 +65,8 @@ export class GameSession {
   /** rider pose (degrees / units), eased toward the riding state */
   lean = 0;
   crouch = 0;
+  /** eased throttle for motor glow / exhaust / thruster visuals */
+  throttleFx = 0;
   private slowT = 0;
   private acc = 0;
   time = 0;
@@ -187,6 +189,8 @@ export class GameSession {
       const target = b.mode === 'ground' ? (b.holding ? 9 : 3) : spinning ? 18 : b.mode === 'air' ? -6 : 0;
       this.lean = approach(this.lean, target, 9, dt);
       this.crouch = approach(this.crouch, spinning ? 3 : 0, 9, dt);
+      const revving = (b.holding || b.mode === 'finished') && b.mode !== 'crashed';
+      this.throttleFx = approach(this.throttleFx, revving ? 1 : 0, revving ? 10 : 5, dt);
     }
 
     // HUD easing

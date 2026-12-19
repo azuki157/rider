@@ -55,6 +55,8 @@ export interface AudioApi {
   engineStart(): void;
   engineUpdate(speed01: number, throttle: boolean, airborne: boolean): void;
   engineStop(): void;
+  /** per-vehicle engine voice: multiplies the playback rate (deep chopper vs. hover whine) */
+  setEnginePitch(pitch: number): void;
   pauseAll(): void;
   resumeAll(): void;
 }
@@ -333,6 +335,7 @@ class AudioManager implements AudioApi {
   private wind: Voice | null = null;
   private engineRunning = false;
   private engRate = 0.8;
+  private engPitch = 1;
   private engVol = 0;
   private windVol = 0;
   private lastEngTick = 0;
@@ -632,8 +635,8 @@ class AudioManager implements AudioApi {
       const s = clamp(Number.isFinite(speed01) ? speed01 : 0, 0, 1);
 
       // targets
-      let rate = 0.75 + 0.95 * s + (throttle ? 0.07 : 0) + (airborne && throttle ? 0.08 : 0);
-      rate = clamp(rate, 0.7, 1.8);
+      let rate = (0.75 + 0.95 * s + (throttle ? 0.07 : 0) + (airborne && throttle ? 0.08 : 0)) * this.engPitch;
+      rate = clamp(rate, 0.5, 2.2);
       const vol = ENGINE_VOL * (0.55 + 0.45 * s) * (throttle ? 1 : 0.72) * (airborne ? 0.6 : 1);
       const wind = airborne ? WIND_VOL * smooth01((s - 0.25) / 0.6) : 0;
 
@@ -682,6 +685,10 @@ class AudioManager implements AudioApi {
     } catch (err) {
       warn('engineUpdate', err);
     }
+  }
+
+  setEnginePitch(pitch: number): void {
+    this.engPitch = clamp(Number.isFinite(pitch) ? pitch : 1, 0.6, 1.4);
   }
 
   engineStop(): void {

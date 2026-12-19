@@ -101,6 +101,7 @@ export function GarageScreen({ onBack, onLook }: Props) {
         </View>
 
         <Animated.View key={bike.id} entering={FadeIn.duration(260)} style={styles.info}>
+          <Text style={[styles.cls, { color: bike.glow, borderColor: bike.glow }]}>{bike.cls}</Text>
           <Text style={[styles.name, { color: bike.glow }]}>{bike.name.toUpperCase()}</Text>
           <Text style={styles.blurb}>{bike.blurb}</Text>
           <View style={styles.dots}>
@@ -169,6 +170,10 @@ const styles = StyleSheet.create({
   arrows: { ...StyleSheet.absoluteFill, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 14 },
   info: { alignItems: 'center', paddingHorizontal: 24 },
   name: { fontFamily: F.display, fontSize: 30, letterSpacing: 3 },
+  cls: {
+    fontFamily: F.display, fontSize: 10, letterSpacing: 2.5, paddingHorizontal: 8, paddingVertical: 2,
+    borderWidth: 1, borderRadius: 3, marginBottom: 4, opacity: 0.85, overflow: 'hidden',
+  },
   blurb: { fontFamily: F.body, color: C.dim, fontSize: 17, marginTop: 2 },
   dots: { flexDirection: 'row', marginTop: 10 },
   dot: { width: 18, height: 4, borderRadius: 2, marginHorizontal: 3 },
