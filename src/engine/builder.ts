@@ -8,6 +8,7 @@ import { DEG } from './math';
 import { makePiece, type Piece, type PieceOptions } from './track';
 import { emptyEntities, type EntitySet, type MineMotion } from './entities';
 import { TUNING } from './tuning';
+import { flyFor } from './flight';
 
 const STEP = 9; // sampling distance for curves
 
@@ -223,12 +224,13 @@ export class TrackBuilder {
    * current heading. Great for making jump lines readable.
    */
   gemJump(speed: number, count: number, dtStep = 0.11, startT = 0.12, lift = 10): this {
-    const g = TUNING.gravity;
     const vx = Math.cos(this.h) * speed;
     const vy = Math.sin(this.h) * speed;
+    const f = { t: 0, x: 0, y: 0, vx: 0, vy: 0 };
     for (let i = 0; i < count; i++) {
       const t = startT + i * dtStep;
-      this.gem(this.x + vx * t, this.y + vy * t + 0.5 * g * t * t - TUNING.comHeight - lift);
+      flyFor(vx, vy, t, f);
+      this.gem(this.x + f.x, this.y + f.y - TUNING.comHeight - lift);
     }
     return this;
   }

@@ -12,6 +12,7 @@ import { DEG, Rng, clamp } from '../engine/math';
 import { TUNING as T } from '../engine/tuning';
 import { WORLD_ORDER, type WorldId } from '../render/themes';
 import type { LevelDef } from './levels';
+import { flyFor, flyToDrop } from '../engine/flight';
 
 // ------------------------------------------------------------------ handcrafted bits
 
@@ -31,14 +32,14 @@ function skyLoop(b: TrackBuilder, _r: Rng, d: number): void {
   b.curve(230, -rise, -ang);
   b.boost(30); // booster lip: launch speed is always T.boostSpeed
   const vL = T.boostSpeed;
-  const g = T.gravity;
   const a = -ang * DEG;
   const vx = Math.cos(a) * vL, vy = Math.sin(a) * vL;
   // design trajectory of the centre of mass, shortly after the lip
   const t1 = 0.2;
-  const px = b.x + vx * t1;
-  const py = b.y + vy * t1 + 0.5 * g * t1 * t1;
-  const head = Math.atan2(vy + g * t1, vx);
+  const f1 = flyFor(vx, vy, t1);
+  const px = b.x + f1.x;
+  const py = b.y + f1.y;
+  const head = Math.atan2(f1.vy, f1.vx);
   const R = 175;
   const nx = Math.sin(head), ny = -Math.cos(head);
   const margin = 46;
@@ -100,8 +101,9 @@ function bigAir(b: TrackBuilder, _r: Rng, d: number): void {
   const v = T.boostSpeed;
   const vx = Math.cos(ang * DEG) * v;
   const vy = -Math.sin(ang * DEG) * v;
-  const vyLand = Math.sqrt(vy * vy + 2 * T.gravity * drop);
-  const t = (vyLand - vy) / T.gravity;
+  const land = flyToDrop(vx, vy, drop)!;
+  const vyLand = land.vy;
+  const t = land.t;
   const slope = Math.atan2(vyLand, vx) / DEG - 12;
   const before = 420, after = 380;
   const lx = b.x + vx * t, ly = b.y + drop;
@@ -165,7 +167,7 @@ const CATALOG: Record<WorldId, Entry[]> = {
       ] },
     },
     {
-      name: 'POWDER RUN', targetScore: 9,
+      name: 'POWDER RUN', targetScore: 7,
       plan: { seed: 8102, runway: 620, steps: [
         ['rollers', 0.15], ['kicker', 0.2], ['gems', 5], ['drop', 0.25], ['kicker', 0.25], ['arch', 5],
         ['launcher', 0.15], ['bigAir', 0.1],
@@ -186,14 +188,14 @@ const CATALOG: Record<WorldId, Entry[]> = {
       ] },
     },
     {
-      name: 'SNOW VEIL', targetScore: 13,
+      name: 'SNOW VEIL', targetScore: 11,
       plan: { seed: 18105, runway: 600, steps: [
         ['drop', 0.4], ['kicker', 0.4], ['launcher', 0.4], ['arch', 6], ['rollers', 0.35], ['bigAir', 0.3],
         ['drop', 0.45], ['gems', 6], ['kicker', 0.45], ['launcher', 0.45],
       ] },
     },
     {
-      name: 'RIBBON LOOP', targetScore: 18,
+      name: 'RIBBON LOOP', targetScore: 14,
       plan: { seed: 106, runway: 600, steps: [
         ['kicker', 0.45], ['loop', 0.4], ['launcher', 0.45], ['gems', 5], ['drop', 0.45], ['rollers', 0.4],
         ['loop', 0.45], ['arch', 6], ['bigAir', 0.65], ['kicker', 0.5],
@@ -218,14 +220,14 @@ const CATALOG: Record<WorldId, Entry[]> = {
   // DUNES – rolling sand, boost launchers, half-pipe bowls and stepped mesas.
   dunes: [
     {
-      name: 'HEAT SHIMMER', targetScore: 10,
+      name: 'HEAT SHIMMER', targetScore: 9,
       plan: { seed: 4201, runway: 620, steps: [
         ['rollers', 0.3], ['bowl', 0.25], ['launcher', 0.3], ['gems', 5], ['kicker', 0.35], ['bowl', 0.3],
         ['arch', 6], ['rollers', 0.35], ['bigAir', 0.2], ['drop', 0.35],
       ] },
     },
     {
-      name: 'SAND RIPPLES', targetScore: 15,
+      name: 'SAND RIPPLES', targetScore: 12,
       plan: { seed: 14202, runway: 600, steps: [
         ['rollers', 0.35], ['stairs', 0.1], ['launcher', 0.35], ['gems', 6], ['rollers', 0.4], ['bowl', 0.35],
         ['stairs', 0.15], ['arch', 6], ['bigAir', 0.25], ['kicker', 0.4], ['launcher', 0.4],
@@ -239,14 +241,14 @@ const CATALOG: Record<WorldId, Entry[]> = {
       ] },
     },
     {
-      name: 'DUNE LADDER', targetScore: 15,
+      name: 'DUNE LADDER', targetScore: 14,
       plan: { seed: 13204, runway: 600, steps: [
         ['stairs', 0.25], ['rollers', 0.45], ['launcher', 0.45], ['gems', 6], ['stairs', 0.3], ['bowl', 0.5],
         ['bigAir', 0.65], ['arch', 6], ['stairs', 0.3], ['kicker', 0.45], ['launcher', 0.5],
       ] },
     },
     {
-      name: 'SUN ANVIL', targetScore: 15,
+      name: 'SUN ANVIL', targetScore: 12,
       plan: { seed: 1205, runway: 600, steps: [
         ['launcher', 0.5], ['valley', 0.45], ['rollers', 0.5], ['gems', 6], ['bowl', 0.55], ['bigAir', 0.1],
         ['stairs', 0.35], ['arch', 7], ['valley', 0.5], ['kicker', 0.5], ['bigAir', 0.8],
@@ -267,7 +269,7 @@ const CATALOG: Record<WorldId, Entry[]> = {
       ] },
     },
     {
-      name: 'DUNE MONARCH', targetScore: 23,
+      name: 'DUNE MONARCH', targetScore: 20,
       plan: { seed: 14208, runway: 650, steps: [
         ['launcher', 0.65], ['bowl', 0.65], ['stairs', 0.5], ['gems', 7], ['bigAir', 0.65], ['rollers', 0.65],
         ['valley', 0.65], ['loop', 0.6], ['arch', 7], ['launcher', 0.7], ['stairs', 0.5], ['bowl', 0.7],
@@ -327,7 +329,7 @@ const CATALOG: Record<WorldId, Entry[]> = {
       ] },
     },
     {
-      name: 'LIVE CIRCUIT', targetScore: 27,
+      name: 'LIVE CIRCUIT', targetScore: 30,
       plan: { seed: 5307, runway: 600, steps: [
         ['mineCeiling', 0.7], ['boostClimb', 0.7], ['launcher', 0.7], ['gems', 7], ['loop', 0.7],
         ['mineCeiling', 0.75], ['bigAir', 0.65], ['valley', 0.7], ['arch', 7], ['bigAir', 0.25],
@@ -347,7 +349,7 @@ const CATALOG: Record<WorldId, Entry[]> = {
   // NEBULA – sky rails, mine gaps and everything combined.
   nebula: [
     {
-      name: 'STAR DRIFT', targetScore: 22,
+      name: 'STAR DRIFT', targetScore: 19,
       plan: { seed: 7401, runway: 620, steps: [
         ['skyLoop', 0.6], ['rollers', 0.6], ['launcher', 0.6], ['gems', 6], ['mineGap', 0.2],
         ['bigAir', 0.25], ['skyLoop', 0.6], ['arch', 7], ['kicker', 0.6], ['boostClimb', 0.6], ['loop', 0.6],

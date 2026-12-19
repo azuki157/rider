@@ -4,24 +4,38 @@ export const TUNING = {
   /** fixed simulation step */
   dt: 1 / 120,
 
-  gravity: 1900,
-  /** how strongly slopes accelerate/decelerate the grounded bike (arcade momentum) */
-  slopeFactor: 0.72,
+  gravity: 1760,
+  /** air gravity shaping: multiplier at the apex (hang time) and when falling fast (weight) */
+  hangMul: 0.8,
+  fallMul: 1.12,
+  /** vertical speed over which the shaping blends to the rising/falling values */
+  hangSpeed: 280,
+  /** share of gravity that acts along slopes on the ground: downhills run away (momentum),
+   *  climbs bite less so the bike never bogs down */
+  slopeDown: 0.95,
+  slopeUp: 0.6,
 
-  /** speed the bike settles at without input */
+  /** speed the bike settles at on flat ground without input */
   cruiseSpeed: 520,
-  /** max speed while holding on the ground */
+  /** speed the bike settles at on flat ground while holding (engine vs. drag) */
   maxSpeed: 880,
-  /** temporary top speed right after a boost pad */
+  /** speed a boost pad gives (minimum) */
   boostSpeed: 1280,
-  boostDecay: 1.1, // 1/s exponential decay of the boost overspeed
-  throttleAccel: 1150,
-  cruiseAccel: 520,
-  coastDrag: 260,
-  overspeedDrag: 1.4, // 1/s when above max speed without boost
-
-  /** keeps the bike glued a bit on convex transitions */
-  stickAccel: 380,
+  boostDecay: 1.1, // 1/s decay of the boost "draft" (reduced drag after a pad)
+  /** engine push at standstill; it fades linearly to zero at engineTop */
+  engineAccel: 1250,
+  engineTop: 1350,
+  /** idle assist below cruise speed when not holding; it also cancels climbs (cruise control) */
+  cruiseAccel: 380,
+  /** rolling resistance (u/s²) and aerodynamic drag coefficient (per unit speed²) */
+  rollDrag: 60,
+  airDrag: 0.000484,
+  /** absolute ground speed limit (steep downhill + boost) */
+  speedCap: 1300,
+  /** never slower than this on the ground (no rolling back on climbs) */
+  minGroundSpeed: 150,
+  /** vertical speed the suspension can absorb over a crest before the wheels leave the ground */
+  hopAbsorb: 210,
 
   /** distance from contact point to centre of mass */
   comHeight: 19,
@@ -29,16 +43,17 @@ export const TUNING = {
   wheelRadius: 12.5,
 
   // air control
-  spinMax: 10.4, // rad/s (≈ 0.6 s per flip)
-  spinAccel: 46, // rad/s² while holding
+  spinMax: 11, // rad/s (≈ 0.57 s per flip at full speed)
+  spinAccel: 58, // rad/s² while holding
   /** a hold carried over from the ground only starts spinning after this delay (s) */
-  spinGrace: 0.17,
+  spinGrace: 0.13,
   spinDamp: 14, // 1/s decay when released
   takeoffSpinCarry: 0.45, // fraction of the track's rotation rate carried into the air
   /** without input the nose gently follows the flight path (1/s) */
   airAlign: 2.6,
-  /** after a spin, landing assist only acts within this angle of the flight path (rad) */
-  assistRange: 0.75,
+  /** alignment acts fully within alignFull of the flight path and fades out by alignFade (rad) */
+  alignFull: 1.5,
+  alignFade: 2.7,
 
   /** landing angle tolerance (rad) – beyond this the rider crashes */
   landTolerance: 0.92,

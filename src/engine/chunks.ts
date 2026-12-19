@@ -5,32 +5,29 @@
 import { TrackBuilder } from './builder';
 import { DEG, Rng, clamp, lerp } from './math';
 import { TUNING as T } from './tuning';
+import { flyFor, flyToDrop } from './flight';
 
 const g = T.gravity;
 
 /** Horizontal distance travelled until a launch (speed v, angle a in degrees, negative = up)
- *  drops `drop` units below its start (drop > 0 = lower). */
+ *  drops `drop` units below its start (drop > 0 = lower). Uses the simulation's flight model. */
 export function reach(v: number, aDeg: number, drop: number): number {
   const a = aDeg * DEG;
-  const vx = Math.cos(a) * v;
-  const vy = Math.sin(a) * v;
-  const disc = vy * vy + 2 * g * drop;
-  if (disc < 0) return 0;
-  const t = (-vy + Math.sqrt(disc)) / g;
-  return vx * t;
+  const f = flyToDrop(Math.cos(a) * v, Math.sin(a) * v, drop);
+  return f ? f.x : 0;
 }
 
 /** Air time for the same launch. */
 export function airTime(v: number, aDeg: number, drop: number): number {
   const a = aDeg * DEG;
-  const vy = Math.sin(a) * v;
-  const disc = vy * vy + 2 * g * drop;
-  return disc < 0 ? 0 : (-vy + Math.sqrt(disc)) / g;
+  const f = flyToDrop(Math.cos(a) * v, Math.sin(a) * v, drop);
+  return f ? f.t : 0;
 }
 
-/** Approximate speed after climbing `rise` units of slope from speed v (no throttle). */
+/** Speed after climbing `rise` units from speed v without throttle (the idle assist keeps at
+ *  least cruise speed on climbs). */
 export function afterClimb(v: number, rise: number): number {
-  return Math.sqrt(Math.max(0, v * v - 2 * g * T.slopeFactor * rise));
+  return Math.max(Math.min(v, T.cruiseSpeed), Math.sqrt(Math.max(0, v * v - 2 * g * T.slopeUp * rise)));
 }
 
 export type SectionFn = (b: TrackBuilder, r: Rng, d: number) => void;
@@ -50,7 +47,7 @@ function dropIn(b: TrackBuilder, depth: number, angDeg: number, radius = 620): v
   if (rest > 0) b.line(rest / Math.sin(angDeg * DEG));
 }
 
-const V_ANY = T.boostSpeed; // fastest speed a bike can carry into any section
+const V_ANY = T.speedCap; // fastest speed a bike can carry into any section
 
 // ------------------------------------------------------------------ basics
 
@@ -151,7 +148,7 @@ export const valley: SectionFn = (b, r, d) => {
   const bottomExtra = R * (1 - Math.cos(32 * DEG));
   const riseBack = R * (1 - Math.cos(lip * DEG)) + 30 * Math.sin(lip * DEG);
   const vIn = T.cruiseSpeed;
-  const vBottom = Math.sqrt(vIn * vIn + 2 * g * T.slopeFactor * (depth + bottomExtra));
+  const vBottom = Math.sqrt(vIn * vIn + 2 * g * T.slopeDown * (depth + bottomExtra));
   const vLip = afterClimb(vBottom, riseBack);
   const dRel = r.range(-30, 60 + 140 * d); // landing height relative to the lip (down = +)
   const G = clamp(reach(vLip * 0.8, -lip, dRel) * 0.5, 90, 320);
@@ -167,11 +164,12 @@ export const stairs: SectionFn = (b, r, d) => {
   const n = r.int(3, 4 + Math.round(d));
   b.line(120);
   for (let i = 0; i < n; i++) {
-    const G = r.range(90, 150 + 60 * d);
     const D = r.range(70, 120);
+    // a rider who never holds must still clear every step
+    const G = Math.min(r.range(90, 150 + 60 * d), reach(T.cruiseSpeed, 0, D) - 40);
     b.gap(G, D, 12);
     // each step catches even the fastest bike so nobody clips the next leading edge
-    b.line(clamp(reach(V_ANY, 0, D + 40) - G + 40, 220, 480));
+    b.line(clamp(reach(V_ANY, 0, D + 40) - G + 40, 220, 720));
     b.curve(70, 6, 0);
     if (r.chance(0.5)) b.gemRow(2, 50, 46, 10);
   }
@@ -210,7 +208,7 @@ export const mineGap: SectionFn = (b, r, d) => {
   const vSlow = afterClimb(T.cruiseSpeed, rise);
   const dropH = r.range(0, 60);
   // between slow and fast reach: requires throttle as difficulty grows
-  const G = lerp(reach(vSlow, -ang, dropH) * 0.8, reach(vFast, -ang, dropH) * 0.72, clamp(d * 1.2, 0, 1));
+  const G = lerp(reach(vSlow, -ang, dropH) * 0.8, reach(vFast, -ang, dropH) * 0.72, clamp((d - 0.45) * 2, 0, 1));
   const x0 = b.x, y0 = b.y;
   b.gemJump(vFast, 4, 0.08, 0.1);
   for (let i = 0; i < 3; i++) b.mine(x0 + (G * (i + 1)) / 4, y0 + 150 + i * 10, 24, 'bob', 14, 0.5, i);
@@ -238,10 +236,10 @@ export const airLoop: SectionFn = (b, r, d) => {
   const a = -ang * DEG;
   const vx = Math.cos(a) * vL, vy = Math.sin(a) * vL;
   const t1 = 0.2;
-  const px = b.x + vx * t1;
-  const py = b.y + vy * t1 + 0.5 * g * t1 * t1;
-  const dirx = vx, diry = vy + g * t1;
-  const head = Math.atan2(diry, dirx);
+  const f1 = flyFor(vx, vy, t1);
+  const px = b.x + f1.x;
+  const py = b.y + f1.y;
+  const head = Math.atan2(f1.vy, f1.vx);
   const R = 175;
   // circle centre on the inside (left of travel) but pulled in so the path crosses the rail
   const nx = Math.sin(head), ny = -Math.cos(head);

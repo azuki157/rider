@@ -5,6 +5,7 @@ import { TAU, wrapAngle } from './math';
 import { TUNING as T } from './tuning';
 import type { Hit, Piece } from './track';
 import { airAlignStep, type World } from './world';
+import { flightStep } from './flight';
 
 export interface BotOptions {
   /** extra full flips the bot attempts when air time allows (0 = only align) */
@@ -23,6 +24,7 @@ export class Bot {
   private plan: { T: number; a: number; rel: number } | null = null;
   private planAge = 0;
   private angleAtPlan = 0;
+  private fs = { vy: 0, dy: 0 };
 
   constructor(opts: Partial<BotOptions> = {}) {
     this.opts = { ...DEFAULTS, ...opts };
@@ -46,7 +48,8 @@ export class Bot {
     if (b.mode !== 'air') return false;
 
     this.planAge += dt;
-    if (!this.plan || this.planAge > 0.06) {
+    // replan every step while spinning fast: the release moment is short
+    if (!this.plan || this.planAge > (Math.abs(b.omega) > 2 ? 0 : 0.06)) {
       this.plan = this.predict(w);
       this.planAge = 0;
       this.angleAtPlan = b.angle;
@@ -82,16 +85,20 @@ export class Bot {
   /** Simulate the ballistic flight to find when/where we land and the surface angle there. */
   private predict(w: World): { T: number; a: number; rel: number } | null {
     const b = w.bike;
-    let x = b.x, y = b.y + T.comHeight, vx = b.vx, vy = b.vy;
+    let x = b.x, y = b.y + T.comHeight;
+    const vx = b.vx;
+    const fs = this.fs;
+    fs.vy = b.vy;
     let ang = b.angle, om = b.omega;
     const dt = 1 / 60;
     for (let t = 0; t < 3.5; t += dt) {
       const nx = x + vx * dt;
-      vy += T.gravity * dt;
-      const ny = y + vy * dt;
+      flightStep(fs, dt);
+      const ny = y + fs.dy;
+      const vy = fs.vy;
       // angle if released now
       om *= Math.exp(-T.spinDamp * dt);
-      ang += om * dt + airAlignStep(ang, om, vx, vy, b.spun, dt);
+      ang += om * dt + airAlignStep(ang, om, vx, vy, dt);
       const h = w.track.sweep(x, y, nx, ny, b.ignorePiece, this.hit, b.ignoreS0, b.ignoreS1);
       if (h) {
         const p = h.piece;

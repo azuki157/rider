@@ -12,6 +12,7 @@ import { TAU, approach, clamp, lerp, wrapAngle } from './math';
 import { TUNING as T } from './tuning';
 import { Track, newSample, projectOnSegment, samplePiece, type Hit, type Piece } from './track';
 import { emptyEntities, updateMine, type EntitySet } from './entities';
+import { airGravity, flightStep } from './flight';
 
 export type BikeMode = 'ground' | 'air' | 'crashed' | 'finished';
 export type CrashReason = 'landing' | 'head' | 'mine' | 'fall';
@@ -35,13 +36,19 @@ export interface Bike {
   airRot: number;
   liveFlips: number;
   takeoffAngle: number;
-  /** remaining overspeed allowance from boost pads (units/s above maxSpeed) */
+  /** boost pad "draft" (0..400): reduces drag after a pad and drives the boost effects */
   boost: number;
   wheelSpin: number;
   /** visual angle offset that eases out after a landing */
   landBlend: number;
   suspX: number;
   suspV: number;
+  /** suspension rest offset from the current ground load (valleys compress, crests extend) */
+  suspRest: number;
+  /** vertical speed absorbed by the suspension while the ground falls away (crest hops) */
+  unload: number;
+  /** visual pitch (rad, + = nose up): squat under throttle, eases out */
+  pitch: number;
   speed: number;
   /** piece region ignored for landing during this flight (the edge we just rolled off) */
   ignorePiece: Piece | null;
@@ -113,14 +120,16 @@ export function triangular(n: number): number {
 }
 
 /**
- * Passive nose alignment while not spinning. On a jump without input the nose follows the flight
- * path; once the rider has spun it only helps near alignment (landing assist), so a released
- * partial flip is never undone.
+ * Passive nose alignment while not spinning: the bike's weight settles its nose along the flight
+ * path, like a dart. It always applies once the rider lets go, so a short tap never leaves the
+ * bike frozen at a bad angle, but it fades out when the bike is far off the path (past ~90°,
+ * gone by ~155°): a bike that is upside down stays upside down and the rider has to finish the
+ * flip. Released flips are therefore helped home, never undone.
  */
-export function airAlignStep(angle: number, omega: number, vx: number, vy: number, spun: boolean, dt: number): number {
+export function airAlignStep(angle: number, omega: number, vx: number, vy: number, dt: number): number {
   const off = wrapAngle(Math.atan2(vy, vx) - angle);
-  let w = clamp(1 - Math.abs(omega) / 3.5, 0, 1) * (1 - Math.exp(-T.airAlign * dt));
-  if (spun) w *= 0.6 * clamp(1 - Math.abs(off) / T.assistRange, 0, 1);
+  const reach = clamp((T.alignFade - Math.abs(off)) / (T.alignFade - T.alignFull), 0, 1);
+  const w = clamp(1 - Math.abs(omega) / 3.5, 0, 1) * reach * (1 - Math.exp(-T.airAlign * dt));
   return off * w;
 }
 
@@ -160,7 +169,7 @@ export class World {
       mode: 'ground', x: 0, y: 0, vx: 0, vy: 0, angle: 0, omega: 0,
       piece: first, s: 70, v: 0, seg: 0, holding: false, grounded: true,
       airTime: 0, airRot: 0, liveFlips: 0, takeoffAngle: 0, boost: 0, wheelSpin: 0,
-      landBlend: 0, suspX: 0, suspV: 0, speed: 0,
+      landBlend: 0, suspX: 0, suspV: 0, suspRest: 0, unload: 0, pitch: 0, speed: 0,
       ignorePiece: null, ignoreS0: 0, ignoreS1: 0, spinDelay: 0, spinRot: 0, spun: false,
     };
     this.placeOnPiece();
@@ -212,7 +221,7 @@ export class World {
     for (const g of this.ents.gems) if (g.taken) g.takenT += dt;
 
     // suspension spring (visual)
-    b.suspV += (-260 * b.suspX - 22 * b.suspV) * dt;
+    b.suspV += (-260 * (b.suspX - b.suspRest) - 22 * b.suspV) * dt;
     b.suspX += b.suspV * dt;
     b.landBlend = approach(b.landBlend, 0, 14, dt);
 
@@ -256,34 +265,47 @@ export class World {
     const finished = b.mode === 'finished';
     const throttle = b.holding || finished;
 
-    let acc = T.gravity * T.slopeFactor * sinA;
-    const top = T.maxSpeed + b.boost;
+    // momentum model: gravity along the slope, engine power that fades with speed, rolling
+    // resistance and air drag. Top speed is not a cap but where engine and drag balance, so
+    // downhills really run away and climbs really bite.
+    const draft = 1 - 0.75 * clamp(b.boost / 400, 0, 1);
+    const slopeAcc = T.gravity * (sinA > 0 ? T.slopeDown : T.slopeUp) * sinA;
+    let acc = slopeAcc - T.rollDrag - T.airDrag * draft * b.v * b.v;
+    let engine = 0;
     if (throttle && !finished) {
-      if (b.v < top) acc += T.throttleAccel;
+      engine = T.engineAccel * Math.max(0, 1 - b.v / T.engineTop);
+      acc += engine;
     } else if (b.v < T.cruiseSpeed) {
-      acc += T.cruiseAccel;
-    } else {
-      acc -= T.coastDrag;
+      acc += T.cruiseAccel + Math.max(0, -slopeAcc);
     }
     b.v += acc * dt;
-    if (b.v > top) b.v = approach(b.v, top, T.overspeedDrag * 4, dt);
+    if (b.v > T.speedCap) b.v = T.speedCap;
+    if (b.v < T.minGroundSpeed) b.v = T.minGroundSpeed;
     if (finished) b.v = approach(b.v, T.cruiseSpeed * 0.8, 1.2, dt);
     if (p.minSpeed > 0 && b.v < p.minSpeed) b.v = p.minSpeed;
     b.boost = approach(b.boost, 0, T.boostDecay, dt);
+    // squat / small wheelie when the engine pulls hard (visual)
+    b.pitch = approach(b.pitch, clamp(engine / T.engineAccel, 0, 1) * 0.075, engine > 0 ? 6 : 9, dt);
 
     // boost pads
     for (const bp of this.ents.boosts) {
       if (bp.piece === p && b.s >= bp.s0 && b.s <= bp.s1) {
-        if (b.boost < T.boostSpeed - T.maxSpeed - 40) {
+        if (b.boost < 360) {
           this.emit({ type: 'boost', x: b.x, y: b.y, angle: sm.a });
         }
-        b.boost = T.boostSpeed - T.maxSpeed;
+        b.boost = 400;
         b.v = Math.max(b.v, T.boostSpeed);
       }
     }
 
-    // normal force check: N = v²k + g·cos(a) + grip; detach when negative
-    const N = b.v * b.v * sm.k + T.gravity * cosA + T.stickAccel + p.grip;
+    // normal load: N = v²k + g·cos(a) + grip. When the ground falls away faster than gravity can
+    // follow (N < 0) the suspension extends to keep the tyres down; only once it has absorbed
+    // hopAbsorb of vertical speed do the wheels leave the ground. Small bumps stay planted,
+    // real crests and lips still throw you.
+    const N = b.v * b.v * sm.k + T.gravity * cosA + p.grip;
+    if (N < 0) b.unload += -N * dt;
+    else b.unload = Math.max(0, b.unload - N * dt * 2);
+    b.suspRest = clamp((N - T.gravity) / T.gravity, -1.2, 2.5) * 70;
     b.s += b.v * dt;
     b.wheelSpin += (b.v * dt) / T.wheelRadius;
 
@@ -336,7 +358,7 @@ export class World {
     }
 
     this.placeOnPiece();
-    if (N < 0 && p.minSpeed === 0) {
+    if (N < 0 && p.minSpeed === 0 && b.unload > T.hopAbsorb) {
       this.takeOff(b.angle, -sm.k * b.v);
     }
   }
@@ -357,6 +379,8 @@ export class World {
     b.spinDelay = b.holding ? T.spinGrace : 0;
     b.spinRot = 0;
     b.spun = false;
+    b.unload = 0;
+    b.suspRest = -60; // wheels drop as the load comes off
     if (b.mode === 'air') this.emit({ type: 'takeoff', x: b.x, y: b.y, speed: b.v });
   }
 
@@ -377,9 +401,10 @@ export class World {
     const b = this.bike;
     const x0 = b.x, y0 = b.y, a0 = b.angle;
 
-    b.vy += T.gravity * dt;
+    b.vy += airGravity(b.vy) * dt;
     b.x += b.vx * dt;
     b.y += b.vy * dt;
+    b.pitch = approach(b.pitch, 0, 8, dt);
 
     if (b.spinDelay > 0) b.spinDelay -= dt;
     const spinning = b.holding && b.mode === 'air' && b.spinDelay <= 0;
@@ -392,7 +417,7 @@ export class World {
     }
     if (b.mode === 'finished') b.omega = approach(b.omega, 0, 6, dt);
     let dAng = b.omega * dt;
-    if (!spinning || b.mode === 'finished') dAng += airAlignStep(b.angle, b.omega, b.vx, b.vy, b.spun, dt);
+    if (!spinning || b.mode === 'finished') dAng += airAlignStep(b.angle, b.omega, b.vx, b.vy, dt);
     b.angle += dAng;
     b.airRot += dAng;
     b.airTime += dt;
@@ -482,7 +507,7 @@ export class World {
     if (!realAir) keep = 1;
     else if (perfect) keep = b.airTime > 0.3 ? T.perfectBoost : 1;
     else keep = lerp(1, T.sloppyLandKeep, clamp((absErr - T.perfectWindow) / (T.landTolerance - T.perfectWindow), 0, 1));
-    b.v = vt * keep;
+    b.v = Math.min(vt * keep, T.speedCap);
     if (b.v < 120) b.v = Math.max(b.v, 120); // never stall dead on landing
     if (p.minSpeed > 0) b.v = Math.max(b.v, p.minSpeed);
 
@@ -493,6 +518,8 @@ export class World {
     b.grounded = true;
     b.landBlend = wrapAngle(b.angle - sm.a);
     b.omega = 0;
+    b.unload = 0;
+    b.suspRest = 0;
     b.suspV += Math.min(900, vn) * 0.9;
     this.placeOnPiece();
 
@@ -520,11 +547,14 @@ export class World {
   predictLanding(out: { x: number; y: number; a: number; t: number }): boolean {
     const b = this.bike;
     if (b.mode !== 'air') return false;
-    let x = b.x, y = b.y + T.comHeight, vx = b.vx, vy = b.vy;
+    let x = b.x, y = b.y + T.comHeight;
+    const vx = b.vx;
+    const fs = this.fs;
+    fs.vy = b.vy;
     const dt = 1 / 60;
     for (let t = 0; t < 3; t += dt) {
-      vy += T.gravity * dt;
-      const nx = x + vx * dt, ny = y + vy * dt;
+      flightStep(fs, dt);
+      const nx = x + vx * dt, ny = y + fs.dy;
       const h = this.track.sweep(x, y, nx, ny, b.ignorePiece, this.hit, b.ignoreS0, b.ignoreS1);
       if (h) {
         const p = h.piece, i = h.seg;
@@ -539,6 +569,8 @@ export class World {
     }
     return false;
   }
+
+  private fs = { vy: 0, dy: 0 };
 
   /** Current score multiplier. */
   get scoreMul(): number {

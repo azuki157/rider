@@ -316,6 +316,8 @@ export class Renderer {
       c.save();
       c.translate(b.x, b.y);
       c.rotate(((b.angle + b.landBlend) * 180) / Math.PI, 0, 0);
+      // throttle squat: the chassis rears up a touch around the rear contact patch
+      if (b.pitch > 0.002) c.rotate((-b.pitch * 180) / Math.PI, -23, 19);
       // vehicles are drawn 10 % larger around the tyre contact line so their detail reads on phones
       c.translate(0, 19);
       c.scale(1.1, 1.1);
