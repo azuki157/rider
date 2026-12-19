@@ -42,3 +42,4 @@ yarn-error.*
 
 # copied from node_modules by scripts/copy-canvaskit.js
 public/canvaskit.wasm
+/dist
